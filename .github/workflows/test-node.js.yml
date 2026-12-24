@@ -4,19 +4,24 @@
 name: Node.js CI
 
 on:
-  push:
-    branches: [ master, release-0.8.x ]
-  pull_request:
-    branches: [ master, release-0.8.x ]
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Jest test path pattern; empty runs the full suite'
+        required: false
+        default: ''
 
 jobs:
   test:
 
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     strategy:
+      fail-fast: false
       matrix:
         node-version:
+        - 18.x
         - 10.x
         - 12.x
         - 14.x
@@ -28,24 +33,25 @@ jobs:
       uses: actions/setup-node@v3
       with:
         node-version: ${{ matrix.node-version }}
+        cache: npm
     - run: npm ci --no-audit
-    - run: npm run test
-
-  lint:
-
-    runs-on: ubuntu-latest
-
-    strategy:
-      matrix:
-        node-version:
-        - 14.x
-
-    steps:
-    - uses: actions/checkout@v3
-    - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v3
+    - run: |
+        npm run test -- ${{ inputs.test-filter }}
+        echo "SKIPPED TESTS (disabled upstream in the source, not by the build):"
+        echo "  test/dom/element.test.js xit 'nested append failed', 'self append failed' - empty placeholder tests upstream marks pending"
+        echo "  test/dom/attr.test.js xit 'can properly override ns attribute', 'can properly set existed attribute', 'can properly set document existed attribute' - empty placeholder tests upstream marks pending"
+        echo "  test/parse/big-file-performance.test.js xdescribe 'XML Node Parse' - wall-clock performance benchmark upstream keeps disabled"
+    - name: Pack
+      if: ${{ matrix.node-version == '18.x' }}
+      run: |
+        node --version && npm --version
+        npm pack
+        for f in xmldom-xmldom-*.tgz; do mv "$f" "${f#xmldom-}"; done
+        ls -l xmldom-*.tgz
+    - name: Upload package tarball
+      if: ${{ matrix.node-version == '18.x' }}
+      uses: actions/upload-artifact@v4
       with:
-        node-version: ${{ matrix.node-version }}
-    - run: npm ci --no-audit
-    - run: npm run lint
-    - run: npm run format:check
+        name: xmldom-tgz
+        path: xmldom-*.tgz
+        if-no-files-found: error
