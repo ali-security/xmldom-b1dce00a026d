@@ -14,6 +14,47 @@
 
 const { describe, test, expect } = require('@jest/globals')
 const { DOMParser, DOMImplementation } = require('../lib')
+const { spawnSync } = require('child_process')
+const path = require('path')
+
+const LIB = path.resolve(__dirname, '..', 'lib')
+
+/**
+ * Runs `script` in a child node process whose V8 old-space is capped at `heapMb`
+ * megabytes, and reports whether it completed within that budget.
+ *
+ * @param script {string} Source passed to `node -e`.
+ * @param heapMb {number} Old-space cap in MB (`--max-old-space-size`).
+ * @returns {{ ok: boolean, status: number | null, stderr: string }}
+ * `ok` is `true` iff the child exited 0 (parse fit the heap budget).
+ */
+function runUnderHeapCap(script, heapMb) {
+	const res = spawnSync(
+		process.execPath,
+		['--max-old-space-size=' + heapMb, '-e', script],
+		{ encoding: 'utf8' }
+	)
+	return { ok: res.status === 0, status: res.status, stderr: res.stderr || '' }
+}
+
+/**
+ * Builds a `node -e` script that parses a document nesting `depth` elements, each
+ * declaring and using one unique namespace prefix — the GHSA-965w input.
+ *
+ * @param depth {number} Nesting depth / number of distinct namespace prefixes.
+ * @returns {string}
+ */
+function nsMapBombScript(depth) {
+	return [
+		'var DOMParser = require(' + JSON.stringify(LIB) + ').DOMParser;',
+		'var open = "", close = "";',
+		'for (var i = 0; i < ' + depth + '; i++) {',
+		'  open += "<n" + i + ":a xmlns:n" + i + "=\\"urn:x:" + i + "\\">";',
+		'  close = "</n" + i + ":a>" + close;',
+		'}',
+		'new DOMParser().parseFromString("<root>" + open + "leaf" + close + "</root>", "text/xml");',
+	].join('\n')
+}
 
 /**
  * Returns the fastest wall-clock (ms) of `runs` executions of `fn` — the minimum
@@ -121,6 +162,25 @@ describe('CWE-407 Inefficient Algorithmic Complexity', () => {
 			const t1 = fastestMs(() => normalizeK(2000), 3)
 			const t2 = fastestMs(() => normalizeK(8000), 3)
 			expect(t2 / t1).toBeLessThan(RATIO_MAX)
+		})
+	})
+
+	describe('quadratic namespace-map memory during parse (GHSA-965w-775f-mr7g)', () => {
+		// Unfixed: `appendElement` flat-copies the whole in-scope namespace map for
+		// every element that declares a prefix, so a document nesting N unique
+		// prefixes retains sum(1..N) = O(N^2) map entries at peak during parse and
+		// exhausts a small heap. Fixed: each scope's map inherits its parent via the
+		// prototype chain (O(1) own entries per element) so peak stays O(N).
+		//
+		// Calibrated on node 18: unfixed OOMs by depth 2000 under a 128 MB old-space;
+		// the linear fix parses depth 5000 in ~9 MB. The wide margin keeps the
+		// pass/fail stable across machines despite the absolute cap.
+		const DEPTH = 5000
+		const HEAP_MB = 128
+
+		test('a deeply namespaced document parses within a constrained heap', () => {
+			const res = runUnderHeapCap(nsMapBombScript(DEPTH), HEAP_MB)
+			expect(res.ok).toBe(true)
 		})
 	})
 })
